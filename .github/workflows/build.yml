@@ -1,9 +1,11 @@
+
 name: Build Balance APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -11,33 +13,42 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - name: Setup Android
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: false
+          java-version: '17'
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
+          gradle-version: '8.9'
 
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Create Android project
+      - name: Setup Android SDK
         run: |
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+
+      - name: Install Android packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Create Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+
           mkdir -p app/src/main/java/com/balance/app
           mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
 
           cat > settings.gradle.kts <<'EOF'
           pluginManagement {
@@ -47,6 +58,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -54,6 +66,7 @@ jobs:
                   mavenCentral()
               }
           }
+
           rootProject.name = "Balance"
           include(":app")
           EOF
@@ -96,6 +109,7 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
@@ -124,23 +138,24 @@ jobs:
                           android:name="android.accessibilityservice"
                           android:resource="@xml/accessibility_config" />
                   </service>
+
               </application>
           </manifest>
           EOF
 
           cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
-          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+          <accessibility-service
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:notificationTimeout="100"
               android:canRetrieveWindowContent="false"
               android:description="@string/accessibility_description" />
           EOF
 
-          mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/strings.xml <<'EOF'
           <resources>
-              <string name="accessibility_description">Блокировка приложений по дневному лимиту Balance</string>
+              <string name="accessibility_description">Balance: ограничение времени приложений</string>
           </resources>
           EOF
 
@@ -148,8 +163,6 @@ jobs:
           package com.balance.app
 
           import android.app.Activity
-          import android.app.AppOpsManager
-          import android.app.usage.UsageStatsManager
           import android.content.Context
           import android.content.Intent
           import android.os.Bundle
@@ -159,10 +172,13 @@ jobs:
           import android.widget.*
           import android.graphics.Color
           import android.graphics.Typeface
-          import android.content.pm.PackageManager
-          import java.util.Calendar
 
           class MainActivity : Activity() {
+
+              private val prefs by lazy {
+                  getSharedPreferences("balance", Context.MODE_PRIVATE)
+              }
+
               data class AppRow(
                   val pkg: String,
                   val check: CheckBox,
@@ -170,9 +186,6 @@ jobs:
               )
 
               private val rows = mutableListOf<AppRow>()
-              private val prefs by lazy {
-                  getSharedPreferences("balance", Context.MODE_PRIVATE)
-              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -180,6 +193,8 @@ jobs:
               }
 
               private fun buildScreen() {
+                  rows.clear()
+
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setPadding(24, 32, 24, 24)
@@ -189,48 +204,46 @@ jobs:
                   val scroll = ScrollView(this)
                   scroll.addView(root)
 
-                  val title = TextView(this).apply {
+                  root.addView(TextView(this).apply {
                       text = "BALANCE"
                       textSize = 30f
                       setTextColor(Color.WHITE)
                       typeface = Typeface.DEFAULT_BOLD
-                  }
-                  root.addView(title)
+                  })
 
-                  val subtitle = TextView(this).apply {
+                  root.addView(TextView(this).apply {
                       text = "Управляй своим временем"
                       textSize = 15f
                       setTextColor(Color.LTGRAY)
-                  }
-                  root.addView(subtitle)
+                  })
 
-                  addButton(root, "Разрешить доступ к статистике") {
+                  addButton(root, "Разрешение статистики") {
                       startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                   }
 
-                  addButton(root, "Включить блокировку") {
+                  addButton(root, "Настройки блокировки") {
                       startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                   }
 
-                  addButton(root, "Обновить список приложений") {
-                      buildScreen()
-                  }
-
-                  val heading = TextView(this).apply {
+                  root.addView(TextView(this).apply {
                       text = "ДНЕВНЫЕ ЛИМИТЫ"
-                      textSize = 18f
+                      textSize = 19f
                       setTextColor(Color.WHITE)
                       setPadding(0, 24, 0, 12)
                       typeface = Typeface.DEFAULT_BOLD
-                  }
-                  root.addView(heading)
+                  })
 
-                  rows.clear()
                   val saved = readLimits()
 
-                  val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                  val apps = packageManager.queryIntentActivities(intent, 0)
-                      .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
+                  val launcher = Intent(Intent.ACTION_MAIN).addCategory(
+                      Intent.CATEGORY_LAUNCHER
+                  )
+
+                  val apps = packageManager.queryIntentActivities(launcher, 0)
+                      .map {
+                          it.activityInfo.packageName to
+                              it.loadLabel(packageManager).toString()
+                      }
                       .distinctBy { it.first }
                       .filter { it.first != packageName }
                       .sortedBy { it.second.lowercase() }
@@ -239,76 +252,124 @@ jobs:
                       val line = LinearLayout(this).apply {
                           orientation = LinearLayout.HORIZONTAL
                           gravity = Gravity.CENTER_VERTICAL
-                          setPadding(0, 8, 0, 8)
+                          setPadding(0, 6, 0, 6)
                       }
 
                       val check = CheckBox(this).apply {
                           text = label
-                          textSize = 15f
+                          textSize = 14f
                           setTextColor(Color.WHITE)
                           isChecked = saved.containsKey(pkg)
                       }
 
                       val edit = EditText(this).apply {
-                          hint = "Минуты"
+                          hint = "Мин."
                           setHintTextColor(Color.GRAY)
                           setTextColor(Color.WHITE)
                           setSingleLine(true)
                           inputType = android.text.InputType.TYPE_CLASS_NUMBER
                           setText((saved[pkg] ?: 120).toString())
-                          textSize = 14f
                       }
 
-                      line.addView(check, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                      line.addView(edit, LinearLayout.LayoutParams(100, ViewGroup.LayoutParams.WRAP_CONTENT))
+                      line.addView(
+                          check,
+                          LinearLayout.LayoutParams(
+                              0,
+                              ViewGroup.LayoutParams.WRAP_CONTENT,
+                              1f
+                          )
+                      )
+
+                      line.addView(
+                          edit,
+                          LinearLayout.LayoutParams(
+                              100,
+                              ViewGroup.LayoutParams.WRAP_CONTENT
+                          )
+                      )
+
                       root.addView(line)
                       rows.add(AppRow(pkg, check, edit))
                   }
 
                   addButton(root, "СОХРАНИТЬ ЛИМИТЫ") {
-                      val result = rows.filter { it.check.isChecked }.mapNotNull {
-                          val minutes = it.minutes.text.toString().toIntOrNull()
-                          if (minutes != null && minutes > 0) "${it.pkg}|$minutes" else null
-                      }.joinToString(";")
+                      val result = rows
+                          .filter { it.check.isChecked }
+                          .mapNotNull {
+                              val minutes = it.minutes.text.toString().toIntOrNull()
+                              if (minutes != null && minutes > 0) {
+                                  "${it.pkg}|$minutes"
+                              } else {
+                                  null
+                              }
+                          }
+                          .joinToString(";")
+
                       prefs.edit().putString("limits", result).apply()
-                      Toast.makeText(this, "Настройки сохранены", Toast.LENGTH_SHORT).show()
+
+                      Toast.makeText(
+                          this,
+                          "Настройки сохранены",
+                          Toast.LENGTH_SHORT
+                      ).show()
                   }
 
-                  addButton(root, "Снять все ограничения") {
+                  addButton(root, "ОТКЛЮЧИТЬ ВСЕ ОГРАНИЧЕНИЯ") {
                       prefs.edit().putString("limits", "").apply()
                       rows.forEach { it.check.isChecked = false }
-                      Toast.makeText(this, "Ограничения отключены", Toast.LENGTH_SHORT).show()
+
+                      Toast.makeText(
+                          this,
+                          "Ограничения отключены",
+                          Toast.LENGTH_SHORT
+                      ).show()
                   }
 
-                  val note = TextView(this).apply {
-                      text = "Для работы блокировки включи оба разрешения выше. Ограничения можно отменить в любой момент."
+                  root.addView(TextView(this).apply {
+                      text = "Время указывается в минутах. Например, 120 = 2 часа. Для работы блокировки включи оба разрешения."
                       textSize = 13f
                       setTextColor(Color.LTGRAY)
                       setPadding(0, 20, 0, 20)
-                  }
-                  root.addView(note)
+                  })
 
                   setContentView(scroll)
               }
 
-              private fun addButton(root: LinearLayout, label: String, action: () -> Unit) {
+              private fun addButton(
+                  root: LinearLayout,
+                  label: String,
+                  action: () -> Unit
+              ) {
                   val button = Button(this).apply {
                       text = label
                       setOnClickListener { action() }
                   }
-                  root.addView(button, LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT,
-                      ViewGroup.LayoutParams.WRAP_CONTENT
-                  ).apply { topMargin = 12 })
+
+                  root.addView(
+                      button,
+                      LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply {
+                          topMargin = 10
+                      }
+                  )
               }
 
               private fun readLimits(): Map<String, Int> {
-                  return prefs.getString("limits", "").orEmpty()
-                      .split(";").mapNotNull {
-                          val p = it.split("|")
-                          if (p.size == 2) p[0] to (p[1].toIntOrNull() ?: return@mapNotNull null)
-                          else null
-                      }.toMap()
+                  return prefs.getString("limits", "")
+                      .orEmpty()
+                      .split(";")
+                      .mapNotNull { item ->
+                          val parts = item.split("|")
+                          if (parts.size == 2) {
+                              val value = parts[1].toIntOrNull()
+                              if (value != null && value > 0) {
+                                  parts[0] to value
+                              } else null
+                          } else null
+                      }
+                      .toMap()
               }
           }
           EOF
@@ -318,61 +379,72 @@ jobs:
 
           import android.accessibilityservice.AccessibilityService
           import android.view.accessibility.AccessibilityEvent
-          import android.app.usage.UsageStatsManager
           import android.content.Context
+          import android.app.usage.UsageStatsManager
           import java.util.Calendar
 
           class BlockerService : AccessibilityService() {
-              private var lastBlocked = ""
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
                   val pkg = event?.packageName?.toString() ?: return
-                  if (pkg == packageName || pkg == "com.android.systemui") return
+
+                  if (pkg == packageName ||
+                      pkg == "com.android.systemui" ||
+                      pkg == "com.android.launcher"
+                  ) return
 
                   val prefs = getSharedPreferences("balance", Context.MODE_PRIVATE)
                   val limits = prefs.getString("limits", "").orEmpty()
-                  val limit = limits.split(";").mapNotNull {
-                      val p = it.split("|")
-                      if (p.size == 2 && p[0] == pkg) p[1].toIntOrNull()
-                      else null
+
+                  val limit = limits.split(";").mapNotNull { item ->
+                      val parts = item.split("|")
+                      if (parts.size == 2 && parts[0] == pkg) {
+                          parts[1].toIntOrNull()
+                      } else null
                   }.firstOrNull() ?: return
 
-                  val now = System.currentTimeMillis()
                   val calendar = Calendar.getInstance().apply {
-                      timeInMillis = now
                       set(Calendar.HOUR_OF_DAY, 0)
                       set(Calendar.MINUTE, 0)
                       set(Calendar.SECOND, 0)
                       set(Calendar.MILLISECOND, 0)
                   }
 
-                  val manager = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
+                  val manager = getSystemService(USAGE_STATS_SERVICE)
+                      as UsageStatsManager
+
                   val stats = manager.queryUsageStats(
                       UsageStatsManager.INTERVAL_DAILY,
                       calendar.timeInMillis,
-                      now
+                      System.currentTimeMillis()
                   )
-                  val used = stats?.filter { it.packageName == pkg }
-                      ?.sumOf { it.totalTimeInForeground } ?: 0L
 
-                  if (used >= limit * 60_000L && lastBlocked != pkg) {
-                      lastBlocked = pkg
+                  val used = stats
+                      ?.filter { it.packageName == pkg }
+                      ?.sumOf { it.totalTimeInForeground }
+                      ?: 0L
+
+                  if (used >= limit * 60_000L) {
                       performGlobalAction(GLOBAL_ACTION_HOME)
                   }
               }
 
-              override fun onInterrupt() {
-                  lastBlocked = ""
-              }
+              override fun onInterrupt() {}
           }
           EOF
 
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle --no-daemon assembleDebug
+
+      - name: Verify APK
+        run: |
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Balance-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
+          if-no-files-found: error
+          retention-days: 14
